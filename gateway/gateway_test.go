@@ -326,7 +326,7 @@ func TestStaticModelAllowlistIsEnrichedFromUpstream(t *testing.T) {
 			return
 		}
 		_, _ = io.WriteString(writer, `{"object":"list","data":[`+
-			`{"id":"allowed","context_window":131072,"max_tokens":4096,"capabilities":{"reasoning":{"supported":true,"control":"effort","supported_efforts":["low","medium"],"default_effort":"medium"}}},`+
+			`{"id":"allowed","context_window":131072,"max_tokens":4096,"supported_parameters":["tools"],"capabilities":{"reasoning":{"supported":true,"control":"effort","supported_efforts":["low","medium"],"default_effort":"medium"}}},`+
 			`{"id":"not-allowed","context_window":262144}]}`)
 	}))
 	defer upstream.Close()
@@ -359,6 +359,9 @@ func TestStaticModelAllowlistIsEnrichedFromUpstream(t *testing.T) {
 		reasoning.DefaultEffort != "high" ||
 		!slices.Equal(reasoning.SupportedEfforts, []string{"low", "high"}) {
 		t.Fatalf("models = %#v", models)
+	}
+	if tools := models[0].Capabilities.ToolCalling; tools == nil || !*tools {
+		t.Fatal("the reasoning override lost discovered tool support")
 	}
 }
 

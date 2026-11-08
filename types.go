@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -277,7 +278,9 @@ type ModelMetadata struct {
 
 // ModelCapabilities describes optional controls advertised for a model.
 type ModelCapabilities struct {
-	Reasoning *ReasoningCapabilities `json:"reasoning,omitempty"`
+	// ToolCalling is nil when the catalog does not report tool support.
+	ToolCalling *bool                  `json:"tool_calling,omitempty"`
+	Reasoning   *ReasoningCapabilities `json:"reasoning,omitempty"`
 }
 
 // UnmarshalJSON accepts both q's structured capability metadata and the flat
@@ -291,12 +294,15 @@ func (c *ModelCapabilities) UnmarshalJSON(data []byte) error {
 		}
 		*c = ModelCapabilities{}
 		for _, name := range advertised {
-			if strings.EqualFold(strings.TrimSpace(name), "reasoning") {
+			switch strings.ToLower(strings.TrimSpace(name)) {
+			case "reasoning":
 				c.Reasoning = &ReasoningCapabilities{
 					Supported: true,
 					Control:   ReasoningControlFixed,
 				}
-				break
+			case "tools", "tool calling", "tool_calling", "tool use", "tool_use", "function calling", "function_calling":
+				supported := true
+				c.ToolCalling = &supported
 			}
 		}
 		return nil
@@ -364,40 +370,63 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 			}
 		}
 	}
-	if reasoningData := fields["reasoning"]; len(reasoningData) > 0 &&
-		(m.Capabilities == nil || m.Capabilities.Reasoning == nil) {
-		var reasoning struct {
-			SupportedEfforts  []string `json:"supported_efforts"`
-			DefaultEffort     string   `json:"default_effort"`
-			DefaultEnabled    *bool    `json:"default_enabled"`
-			Mandatory         bool     `json:"mandatory"`
-			SupportsMaxTokens bool     `json:"supports_max_tokens"`
-		}
-		if json.Unmarshal(reasoningData, &reasoning) == nil {
-			var reasoningFields map[string]json.RawMessage
-			_ = json.Unmarshal(reasoningData, &reasoningFields)
-			control := ReasoningControl("")
-			if _, advertised := reasoningFields["supported_efforts"]; advertised || reasoning.DefaultEffort != "" {
-				control = ReasoningControlEffort
-			} else if reasoning.SupportsMaxTokens {
-				control = ReasoningControlTokenBudget
-			} else if reasoning.DefaultEnabled != nil {
-				control = ReasoningControlToggle
-			}
-			if control != "" || reasoning.Mandatory {
-				if control == "" {
-					control = ReasoningControlFixed
-				}
-				m.Capabilities = &ModelCapabilities{Reasoning: &ReasoningCapabilities{
-					Supported: true, Control: control,
-					SupportedEfforts: append([]string(nil), reasoning.SupportedEfforts...),
-					DefaultEffort:    reasoning.DefaultEffort, DefaultEnabled: reasoning.DefaultEnabled,
-					Mandatory: reasoning.Mandatory, SupportsMaxTokens: reasoning.SupportsMaxTokens,
-				}}
-			}
+	capabilities := m.Capabilities
+	if capabilities == nil {
+		capabilities = &ModelCapabilities{}
+	}
+	if capabilities.ToolCalling == nil {
+		var params []string
+		if data := fields["supported_parameters"]; len(data) > 0 && json.Unmarshal(data, &params) == nil && params != nil {
+			supported := slices.Contains(params, "tools")
+			capabilities.ToolCalling = &supported
 		}
 	}
+	catalogCapabilities := bytes.TrimSpace(fields["capabilities"])
+	if capabilities.Reasoning == nil || bytes.HasPrefix(catalogCapabilities, []byte("[")) {
+		if reasoning := decodeCatalogReasoning(fields["reasoning"]); reasoning != nil {
+			capabilities.Reasoning = reasoning
+		}
+	}
+	if capabilities.ToolCalling != nil || capabilities.Reasoning != nil {
+		m.Capabilities = capabilities
+	}
 	return nil
+}
+
+func decodeCatalogReasoning(data json.RawMessage) *ReasoningCapabilities {
+	var catalog struct {
+		ReasoningCapabilities
+		Supported *bool    `json:"supported"`
+		Efforts   []string `json:"efforts"`
+	}
+	if len(data) == 0 || json.Unmarshal(data, &catalog) != nil {
+		return nil
+	}
+	if catalog.Supported != nil && !*catalog.Supported {
+		return &ReasoningCapabilities{}
+	}
+	reasoning := catalog.ReasoningCapabilities
+	if reasoning.SupportedEfforts == nil {
+		reasoning.SupportedEfforts = catalog.Efforts
+	}
+	switch reasoning.Control {
+	case ReasoningControlEffort, ReasoningControlToggle, ReasoningControlTokenBudget, ReasoningControlFixed:
+	default:
+		switch {
+		case reasoning.SupportedEfforts != nil || reasoning.DefaultEffort != "":
+			reasoning.Control = ReasoningControlEffort
+		case reasoning.SupportsMaxTokens:
+			reasoning.Control = ReasoningControlTokenBudget
+		case reasoning.DefaultEnabled != nil:
+			reasoning.Control = ReasoningControlToggle
+		case catalog.Supported != nil || reasoning.Mandatory:
+			reasoning.Control = ReasoningControlFixed
+		default:
+			return nil
+		}
+	}
+	reasoning.Supported = true
+	return &reasoning
 }
 
 func positiveJSONInt(data json.RawMessage) int64 {

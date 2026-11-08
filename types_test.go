@@ -2,6 +2,7 @@ package llmprovider
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -136,6 +137,62 @@ func TestModelNormalizesFlatCapabilityNames(t *testing.T) {
 		!model.Capabilities.Reasoning.Supported ||
 		model.Capabilities.Reasoning.Control != ReasoningControlFixed {
 		t.Fatalf("capabilities = %#v", model.Capabilities)
+	}
+	if model.Capabilities.ToolCalling == nil || !*model.Capabilities.ToolCalling {
+		t.Fatalf("tool use capability = %v", model.Capabilities.ToolCalling)
+	}
+}
+
+func TestModelPreservesToolSupportFromCatalog(t *testing.T) {
+	supported, unsupported := true, false
+	tests := []struct {
+		name, body string
+		want       *bool
+	}{
+		{"supported parameter", `{"id":"a","supported_parameters":["tools","temperature"]}`, &supported},
+		{"Kitani tool use label", `{"id":"a","capabilities":["chat","tool use"],"supported_parameters":["stream","temperature"]}`, &supported},
+		{"parameter absent from list", `{"id":"a","supported_parameters":["temperature"]}`, &unsupported},
+		{"empty parameter list", `{"id":"a","supported_parameters":[]}`, &unsupported},
+		{"absent metadata", `{"id":"a","capabilities":["chat"]}`, nil},
+		{"null parameter list", `{"id":"a","supported_parameters":null}`, nil},
+		{"explicit unsupported", `{"id":"a","capabilities":{"tool_calling":false},"supported_parameters":["tools"]}`, &unsupported},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var model Model
+			if err := json.Unmarshal([]byte(test.body), &model); err != nil {
+				t.Fatal(err)
+			}
+			wire, err := json.Marshal(model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gatewayModel Model
+			if err := json.Unmarshal(wire, &gatewayModel); err != nil {
+				t.Fatal(err)
+			}
+			var got *bool
+			if gatewayModel.Capabilities != nil {
+				got = gatewayModel.Capabilities.ToolCalling
+			}
+			if (got == nil) != (test.want == nil) || got != nil && *got != *test.want {
+				t.Fatalf("tool support did not survive round trip: %s", wire)
+			}
+		})
+	}
+}
+
+func TestModelPrefersCatalogReasoningEffortsOverFlatTag(t *testing.T) {
+	var model Model
+	raw := `{"id":"TheDrummer/Artemis-31B-v1.2","capabilities":["chat","reasoning"],"supported_parameters":["stream","reasoning_effort"],"reasoning":{"supported":true,"control":"binary","efforts":["none","high"]}}`
+	if err := json.Unmarshal([]byte(raw), &model); err != nil {
+		t.Fatal(err)
+	}
+	capabilities := model.Capabilities
+	if capabilities == nil || capabilities.ToolCalling == nil || *capabilities.ToolCalling ||
+		capabilities.Reasoning == nil || capabilities.Reasoning.Control != ReasoningControlEffort ||
+		!slices.Equal(capabilities.Reasoning.SupportedEfforts, []string{"none", "high"}) {
+		t.Fatalf("capabilities = %#v", capabilities)
 	}
 }
 

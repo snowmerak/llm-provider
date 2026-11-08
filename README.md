@@ -82,6 +82,11 @@ configurable timeout:
 `capabilities` is a Gateway extension to the OpenAI-compatible model object.
 It is returned by both `GET /v1/models` and `GET /v1/models/{id}`.
 
+`capabilities.tool_calling` is `true` for advertised tool support, `false` for
+an explicit negative or a published `supported_parameters` list without
+`tools`, and omitted when tool support is unknown. Set it under a backend
+model's `model_metadata.capabilities` to override discovery.
+
 If discovery fails for a provider without a static model list, that provider's
 models are omitted from the cache while models from healthy providers remain
 available. A later successful refresh adds the provider back automatically.
@@ -177,8 +182,10 @@ advertises `supportedReasoningEfforts` and `defaultReasoningEffort`, Anthropic
 advertises `capabilities.effort`, and OpenRouter advertises
 `reasoning.supported_efforts` and `reasoning.default_effort`; these are
 normalized to `capabilities.reasoning`. OpenRouter toggle and token-budget
-metadata are also retained. Providers whose model catalog does not advertise
-reasoning capabilities can supply them through `model_metadata`. The
+metadata are also retained. A catalog's binary `reasoning.efforts` choices,
+such as `none` and `high`, are exposed as selectable efforts. Providers whose
+model catalog does not advertise reasoning capabilities can supply them through
+`model_metadata`. The
 `xai`/`grok` provider profile fills the documented Grok effort levels even
 though xAI's model-list response does not include them.
 Codex `model/list` currently has no context-window field. Until a turn supplies

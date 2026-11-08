@@ -363,16 +363,20 @@ func (e *APIError) APIErrorMessage() string { return e.Message }
 func (e *APIError) APIErrorType() string    { return e.Type }
 func (e *APIError) APIErrorCode() any       { return e.Code }
 
-func decodeAPIError(status int, data []byte) error {
+func decodeAPIError(status int, data []byte) *APIError {
 	var envelope struct {
-		Error struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-			Code    any    `json:"code"`
-		} `json:"error"`
+		Error json.RawMessage `json:"error"`
 	}
 	_ = json.Unmarshal(data, &envelope)
-	return &APIError{StatusCode: status, Type: envelope.Error.Type, Code: envelope.Error.Code, Message: envelope.Error.Message, Body: strings.TrimSpace(string(data))}
+	var details struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    any    `json:"code"`
+	}
+	if err := json.Unmarshal(envelope.Error, &details); err != nil {
+		_ = json.Unmarshal(envelope.Error, &details.Message)
+	}
+	return &APIError{StatusCode: status, Type: details.Type, Code: details.Code, Message: details.Message, Body: strings.TrimSpace(string(data))}
 }
 
 type sseStream struct {
@@ -450,12 +454,25 @@ func (s *sseStream) Recv() (*llmprovider.ChatChunk, error) {
 		if data == "" {
 			continue
 		}
-		var chunk llmprovider.ChatChunk
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+		var frame struct {
+			llmprovider.ChatChunk
+			Error json.RawMessage `json:"error"`
+		}
+		payload := []byte(data)
+		if err := json.Unmarshal(payload, &frame); err != nil {
 			return nil, fmt.Errorf("openai: decode stream chunk: %w", err)
 		}
-		chunk.Raw = append(chunk.Raw[:0], data...)
-		return &chunk, nil
+		if len(frame.Error) > 0 && !bytes.Equal(frame.Error, []byte("null")) {
+			s.done = true
+			_ = s.body.Close()
+			apiError := decodeAPIError(http.StatusBadGateway, payload)
+			if status, ok := apiError.Code.(float64); ok && status >= 400 && status <= 599 && float64(int(status)) == status {
+				apiError.StatusCode = int(status)
+			}
+			return nil, apiError
+		}
+		frame.Raw = payload
+		return &frame.ChatChunk, nil
 	}
 }
 

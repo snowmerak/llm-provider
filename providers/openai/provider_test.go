@@ -151,6 +151,62 @@ func TestChatMapsReasoningObject(t *testing.T) {
 	}
 }
 
+func TestChatForwardsNoneAndOmitsUnspecifiedReasoning(t *testing.T) {
+	for _, test := range []struct {
+		name, effort string
+		object       bool
+	}{
+		{name: "plain none", effort: "none"},
+		{name: "reasoning object none", effort: "none", object: true},
+		{name: "unspecified"},
+		{name: "object unspecified", object: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requests := make(chan map[string]any, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				requests <- body
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+			}))
+			defer server.Close()
+			options := []Option{WithBaseURL(server.URL)}
+			if test.object {
+				options = append(options, WithReasoningEffortObject())
+			}
+			provider := New(options...)
+			_, err := provider.Chat(t.Context(), llmprovider.ChatRequest{
+				Messages:        []llmprovider.Message{{Role: llmprovider.RoleUser, Content: "hello"}},
+				ReasoningEffort: test.effort,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := <-requests
+			effort, requestHasEffort := body["reasoning_effort"]
+			reasoning, requestHasObject := body["reasoning"]
+			switch {
+			case test.effort == "":
+				if requestHasEffort || requestHasObject {
+					t.Fatalf("unspecified reasoning appeared in request: %#v", body)
+				}
+			case test.object:
+				value, _ := reasoning.(map[string]any)
+				if requestHasEffort || value["effort"] != "none" {
+					t.Fatalf("reasoning object = %#v", body)
+				}
+			default:
+				if requestHasObject || effort != "none" {
+					t.Fatalf("reasoning effort = %#v", body)
+				}
+			}
+		})
+	}
+}
+
 func TestChatPreservesPromptCacheExtensions(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -222,6 +278,36 @@ func TestChatStreamToolCallFragments(t *testing.T) {
 	}
 	if _, err := stream.Recv(); !errors.Is(err, io.EOF) {
 		t.Fatalf("final error = %v", err)
+	}
+}
+
+func TestChatStreamReturnsSSEAPIError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"error\":{\"code\":502,\"type\":\"provider_error\",\"message\":\"Model reported an error while generating the response.\"}}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	provider := New(WithBaseURL(server.URL))
+	stream, err := provider.ChatStream(t.Context(), llmprovider.ChatRequest{Messages: []llmprovider.Message{{Role: llmprovider.RoleUser, Content: "hi"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+	first, err := stream.Recv()
+	if err != nil || first.Choices[0].Delta.Content != "partial" {
+		t.Fatalf("first = %#v, err = %v", first, err)
+	}
+	chunk, err := stream.Recv()
+	var apiError llmprovider.APIError
+	if chunk != nil || !errors.As(err, &apiError) || apiError.HTTPStatusCode() != http.StatusBadGateway ||
+		apiError.APIErrorCode() != float64(502) || apiError.APIErrorType() != "provider_error" ||
+		apiError.APIErrorMessage() != "Model reported an error while generating the response." {
+		t.Fatalf("chunk = %#v, err = %v", chunk, err)
+	}
+	if _, err := stream.Recv(); !errors.Is(err, io.EOF) {
+		t.Fatalf("end of failed stream = %v", err)
 	}
 }
 

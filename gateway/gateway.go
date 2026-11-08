@@ -444,8 +444,11 @@ func applyKnownModelCapabilities(route *route, models []llmprovider.Model) {
 		if !known {
 			continue
 		}
-		if models[index].Capabilities == nil || models[index].Capabilities.Reasoning == nil {
-			models[index].Capabilities = &llmprovider.ModelCapabilities{Reasoning: reasoning}
+		if models[index].Capabilities == nil {
+			models[index].Capabilities = &llmprovider.ModelCapabilities{}
+		}
+		if models[index].Capabilities.Reasoning == nil {
+			models[index].Capabilities.Reasoning = reasoning
 		}
 	}
 }
@@ -533,7 +536,16 @@ func applyModelOverrides(route *route, models []llmprovider.Model) {
 			models[index].MaxOutputTokens = override.MaxOutputTokens
 		}
 		if override.Capabilities != nil {
-			models[index].Capabilities = cloneModelCapabilities(override.Capabilities)
+			capabilities := cloneModelCapabilities(override.Capabilities)
+			if discovered := models[index].Capabilities; discovered != nil {
+				if capabilities.ToolCalling == nil {
+					capabilities.ToolCalling = discovered.ToolCalling
+				}
+				if capabilities.Reasoning == nil {
+					capabilities.Reasoning = discovered.Reasoning
+				}
+			}
+			models[index].Capabilities = capabilities
 		}
 	}
 }
@@ -555,6 +567,10 @@ func cloneModelCapabilities(source *llmprovider.ModelCapabilities) *llmprovider.
 		return nil
 	}
 	result := &llmprovider.ModelCapabilities{}
+	if source.ToolCalling != nil {
+		value := *source.ToolCalling
+		result.ToolCalling = &value
+	}
 	if source.Reasoning != nil {
 		reasoning := *source.Reasoning
 		reasoning.SupportedEfforts = append([]string(nil), source.Reasoning.SupportedEfforts...)
