@@ -58,6 +58,42 @@ runtime. A changed `listen` address is logged but requires a process restart;
 the `-listen` command-line override continues to take precedence on every
 reload.
 
+### Ordered fallback groups
+
+Add `model_groups` alongside `providers`. Replace the example prefixes with configured provider prefixes. Each candidate must name a distinct concrete model.
+
+```json
+{
+  "model_groups": {
+    "heavy": {
+      "candidates": [
+        { "model": "first/alpha", "timeout": "45s", "reasoning_effort": "high" },
+        { "model": "second/beta", "timeout": "90s" }
+      ]
+    }
+  }
+}
+```
+
+Request `"model": "group:heavy"` in Chat Completions or Responses. Model discovery lists this ID with `owned_by` set to `model_group`. Each candidate can override the reasoning effort and set a positive Go duration for its attempt. The next candidate receives the input after a timeout or HTTP 5xx. An HTTP 4xx, cancellation, or an error after the first streamed event stops the request. Disabled routes are skipped. Three transient failures open a model's circuit for 30 seconds across groups on the same gateway. Direct model requests bypass the circuit.
+
+Both direct and grouped requests return `model_metadata`. For example, if provider `backup` uses prefix `second`, the following fields identify a successful fallback.
+
+```json
+{
+  "model": "group:heavy",
+  "model_metadata": {
+    "requested_model": "group:heavy",
+    "actual_model": "second/beta",
+    "provider_id": "backup",
+    "upstream_model": "beta-2026-11",
+    "fallback": true
+  }
+}
+```
+
+The gateway keeps the requested `model` and preserves independent user `metadata`. `actual_model` is a routable ID. `upstream_model` is the identifier reported by the adapter when available. Chat streams include this object on each chunk. Responses streams include it on the nested response. To continue a stateful conversation on the selected provider, send `actual_model` with the returned conversation ID. Retrying on a different candidate drops the previous conversation ID. Only include providers that can receive the same input.
+
 ### Model listing and metadata
 
 List every model exposed by the enabled providers:

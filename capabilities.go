@@ -31,12 +31,13 @@ type EmbeddingUsage struct {
 }
 
 type EmbeddingResponse struct {
-	Object  string          `json:"object"`
-	Data    []Embedding     `json:"data"`
-	Model   string          `json:"model"`
-	Usage   EmbeddingUsage  `json:"usage"`
-	Headers http.Header     `json:"-"`
-	Raw     json.RawMessage `json:"-"`
+	ModelMetadata *ModelRoute     `json:"model_metadata,omitempty"`
+	Object        string          `json:"object"`
+	Data          []Embedding     `json:"data"`
+	Model         string          `json:"model"`
+	Usage         EmbeddingUsage  `json:"usage"`
+	Headers       http.Header     `json:"-"`
+	Raw           json.RawMessage `json:"-"`
 }
 
 // Embedder is an optional provider capability. Providers that do not expose

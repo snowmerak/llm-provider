@@ -1,0 +1,125 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+
+	llmprovider "github.com/snowmerak/llm-provider"
+)
+
+type chatResult struct {
+	response *llmprovider.ChatResponse
+	stream   *routedStream
+}
+
+func (g *Gateway) startChat(ctx context.Context, original llmprovider.ChatRequest, streaming bool, incoming http.Header) (chatResult, *modelAttempt, error) {
+	var result chatResult
+	selected, err := g.dispatch(ctx, original.Model, func(a *modelAttempt) error {
+		req := original
+		if incoming != nil {
+			req.Headers = selectedHeaders(incoming, a.route.forwardHeaders)
+		}
+		if a.meta.Fallback {
+			req.ConversationID = ""
+			req.Extra = cloneAnyMap(req.Extra)
+			for _, key := range []string{"conversation", "previous_response_id", "cache_affinity_id", "prompt_cache_key"} {
+				delete(req.Extra, key)
+			}
+			req.Headers = req.Headers.Clone()
+			req.Headers.Del("X-Session-Id")
+			req.Headers.Del("X-Grok-Conv-Id")
+		}
+		if a.effort != "" {
+			req.ReasoningEffort = a.effort
+		}
+
+		req.Model = a.backend
+		req, conversation, err := preparePromptCache(a.route, req)
+		if err != nil {
+			if errors.Is(err, errAnthropicCachePolicy) {
+				return requestError{err}
+			}
+			return err
+		}
+		if streaming {
+			stream, err := a.route.provider.ChatStream(a.ctx, req)
+			if err != nil {
+				return err
+			}
+			result.stream, err = routeStream(a, stream, conversation)
+			return err
+		}
+		response, err := a.route.provider.Chat(a.ctx, req)
+		if err != nil {
+			return err
+		}
+		response.ModelMetadata = a.metadata(response.Model)
+		response.Model = original.Model
+		if response.ConversationID == "" {
+			response.ConversationID = conversation
+		}
+
+		result.response = response
+		return nil
+	})
+	return result, selected, err
+}
+
+// Read at most the first chunk before committing a grouped HTTP response.
+// Subsequent errors belong to this stream and cannot trigger a replay.
+type routedStream struct {
+	llmprovider.Stream
+	attempt      *modelAttempt
+	first        *llmprovider.ChatChunk
+	conversation string
+}
+
+func routeStream(a *modelAttempt, stream llmprovider.Stream, conversation string) (*routedStream, error) {
+	s := &routedStream{Stream: stream, attempt: a, conversation: conversation}
+	if a.grouped {
+		first, err := stream.Recv()
+		if err != nil {
+			stream.Close()
+			if errors.Is(err, io.EOF) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+		s.first = first
+	}
+	return s, nil
+}
+
+func (s *routedStream) Recv() (*llmprovider.ChatChunk, error) {
+	chunk := s.first
+	s.first = nil
+	if chunk == nil {
+		var err error
+		chunk, err = s.Stream.Recv()
+		if err != nil {
+			s.attempt.cancel()
+			return nil, err
+		}
+	}
+	chunk.ModelMetadata = s.attempt.metadata(chunk.Model)
+	chunk.Model = s.attempt.meta.RequestedModel
+	if chunk.ConversationID != "" {
+		s.conversation = chunk.ConversationID
+	}
+	chunk.ConversationID = s.conversation
+	return chunk, nil
+}
+
+func (s *routedStream) Close() error {
+	s.attempt.cancel()
+	return s.Stream.Close()
+}
+
+func (s *routedStream) ResponseHeaders() http.Header {
+	if h, ok := s.Stream.(llmprovider.ResponseHeaderer); ok {
+		return h.ResponseHeaders()
+	}
+	return nil
+}

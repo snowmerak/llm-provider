@@ -16,10 +16,11 @@ const defaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
 const defaultXAIBaseURL = "https://api.x.ai/v1"
 
 type Config struct {
-	Listen                    string           `json:"listen"`
-	ModelCacheRefreshInterval string           `json:"model_cache_refresh_interval,omitempty"`
-	ModelCacheRefreshTimeout  string           `json:"model_cache_refresh_timeout,omitempty"`
-	Providers                 []ProviderConfig `json:"providers"`
+	ModelGroups               map[string]ModelGroupConfig `json:"model_groups,omitempty"`
+	Listen                    string                      `json:"listen"`
+	ModelCacheRefreshInterval string                      `json:"model_cache_refresh_interval,omitempty"`
+	ModelCacheRefreshTimeout  string                      `json:"model_cache_refresh_timeout,omitempty"`
+	Providers                 []ProviderConfig            `json:"providers"`
 }
 
 type ProviderConfig struct {
